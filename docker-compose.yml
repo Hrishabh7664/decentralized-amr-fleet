@@ -26,6 +26,12 @@ services:
         export CYCLONEDDS_URI=file:///root/ros2_ws/config/cyclonedds.xml &&
         ros2 launch amr_fleet fleet_3.launch.py gui:=false
       "
+    healthcheck:
+      test: ["CMD", "env", "VERIFY_TIMEOUT_SEC=10", "/root/ros2_ws/scripts/verify_sim.sh"]
+      interval: 10s
+      timeout: 15s
+      retries: 12
+      start_period: 60s
     restart: unless-stopped
 
   # 2. ROS Bridge Suite (WebSocket server for Web Dashboard on port 9090)
@@ -46,7 +52,8 @@ services:
       "
     restart: unless-stopped
     depends_on:
-      - simulation
+      simulation:
+        condition: service_healthy
 
   # 3. Web Monitoring Dashboard (Serving React / Leaflet UI on port 3000)
   dashboard:
@@ -57,7 +64,26 @@ services:
     network_mode: "service:simulation"
     restart: unless-stopped
     depends_on:
-      - rosbridge
+      simulation:
+        condition: service_healthy
+      rosbridge:
+        condition: service_started
+
+  # 4. One-shot Simulation Verification (docker compose run --rm verify)
+  verify:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.simulation
+    profiles: ["verify"]
+    network_mode: "service:simulation"
+    environment:
+      - ROS_DOMAIN_ID=42
+      - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      - CYCLONEDDS_URI=file:///root/ros2_ws/config/cyclonedds.xml
+    command: ["/root/ros2_ws/scripts/verify_sim.sh"]
+    depends_on:
+      simulation:
+        condition: service_healthy
 
   # 4. Headless Automated Benchmarking Suite (Stop-and-Wait vs Decentralized Framework)
   benchmark:

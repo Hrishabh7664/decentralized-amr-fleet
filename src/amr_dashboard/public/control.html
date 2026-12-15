@@ -90,7 +90,7 @@
       const [selectedRobotToRemove, setSelectedRobotToRemove] = useState('robot_3');
       const [newRobotName, setNewRobotName] = useState('robot_4');
       const [isPaused, setIsPaused] = useState(false);
-      const [statusLog, setStatusLog] = useState(['Initialized Control Center. Connecting to rosbridge ws://localhost:9090...']);
+      const [statusLog, setStatusLog] = useState(['Local preview controls are ready. ROS 2 connects automatically when rosbridge is available.']);
       const wsRef = useRef(null);
 
       const addLog = (msg) => {
@@ -99,7 +99,26 @@
       };
 
       useEffect(() => {
-        let ws;
+        try {
+          const initial = JSON.parse(localStorage.getItem('amr-fleet-preview-state') || 'null');
+          if (initial) {
+            setActiveRobots(initial.activeRobots || []);
+            setSpeedScale(initial.speedScale || 1);
+            setIsPaused(!!initial.isPaused);
+          }
+        } catch (e) {}
+        const syncPreview = (event) => {
+          if (event.key !== 'amr-fleet-preview-state' || !event.newValue) return;
+          try {
+            const state = JSON.parse(event.newValue);
+            setActiveRobots(state.activeRobots || []);
+            setSpeedScale(state.speedScale || 1);
+            setIsPaused(!!state.isPaused);
+          } catch (e) {}
+        };
+        window.addEventListener('storage', syncPreview);
+        let ws, retryTimer;
+        let mounted = true;
         const connect = () => {
           ws = new WebSocket('ws://localhost:9090');
           wsRef.current = ws;
@@ -134,8 +153,7 @@
 
           ws.onclose = () => {
             setConnected(false);
-            addLog('Disconnected from rosbridge. Reconnecting in 2s...');
-            setTimeout(connect, 2000);
+            if (mounted) retryTimer = setTimeout(connect, 5000);
           };
 
           ws.onerror = () => {
@@ -144,8 +162,12 @@
         };
 
         connect();
-        return () => { if (ws) ws.close(); };
+        return () => { mounted = false; clearTimeout(retryTimer); window.removeEventListener('storage', syncPreview); if (ws) ws.close(); };
       }, []);
+
+      const sendPreviewCommand = (type, value) => {
+        localStorage.setItem('amr-fleet-preview-command', JSON.stringify({ id: Date.now(), type, value }));
+      };
 
       const publishSpeed = (val) => {
         const speed = Math.round(parseFloat(val) * 10) / 10;
@@ -157,11 +179,15 @@
             msg: { data: speed }
           }));
           addLog(`Published /fleet/speed_scale: ${speed.toFixed(1)}x`);
+        } else {
+          sendPreviewCommand('speed', speed);
+          addLog(`Sample fleet speed set to ${speed.toFixed(1)}x`);
         }
       };
 
       const handleAddRobot = () => {
         const name = newRobotName.trim() || `robot_${activeRobots.length + 1}`;
+        if (activeRobots.includes(name)) { addLog(`${name} is already in the fleet`); return; }
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({
             op: 'publish',
@@ -171,6 +197,12 @@
           addLog(`Dispatched /fleet/add_robot request for [${name}]`);
           const nextNum = parseInt(name.replace('robot_', '')) + 1 || (activeRobots.length + 2);
           setNewRobotName(`robot_${nextNum}`);
+        } else {
+          sendPreviewCommand('add', name);
+          setActiveRobots(prev => [...prev, name]);
+          setSelectedRobotToRemove(name);
+          setNewRobotName(`robot_${activeRobots.length + 2}`);
+          addLog(`Added ${name} to the sample fleet`);
         }
       };
 
@@ -183,6 +215,10 @@
             msg: { data: selectedRobotToRemove }
           }));
           addLog(`Dispatched /fleet/remove_robot request for [${selectedRobotToRemove}]`);
+        } else {
+          sendPreviewCommand('remove', selectedRobotToRemove);
+          setActiveRobots(prev => prev.filter(id => id !== selectedRobotToRemove));
+          addLog(`Removed ${selectedRobotToRemove} from the sample fleet`);
         }
       };
 
@@ -204,6 +240,9 @@
             args: {}
           }));
           addLog(`Dispatched service call: ${gazeboServiceName}`);
+        } else {
+          sendPreviewCommand('pause', nextState);
+          addLog(nextState ? 'Sample simulation paused' : 'Sample simulation resumed');
         }
       };
 
@@ -217,14 +256,14 @@
                 </span>
               </h1>
               <p style={{ color: '#94a3b8', fontSize: '13px', marginTop: '4px' }}>
-                Real-time Gazebo Physics & Robot Multi-Agent Interaction Console
+                {connected ? 'Real-time Gazebo physics and fleet controls' : 'Local sample fleet controls; ROS 2 connects automatically when available'}
               </p>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
               <a href="/" style={{ color: '#38bdf8', textDecoration: 'none', fontSize: '13px', fontWeight: 600 }}>← Return to Map Dashboard</a>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: '#1e293b', border: '1px solid #334155', padding: '6px 14px', borderRadius: '20px', fontSize: '13px' }}>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: connected ? '#10b981' : '#ef4444' }} />
-                <span>{connected ? 'rosbridge: Connected (9090)' : 'Disconnected'}</span>
+                <span>{connected ? 'ROS 2 connected (9090)' : 'Local sample simulation'}</span>
               </div>
             </div>
           </header>
@@ -239,7 +278,7 @@
                 </span>
               </div>
               <p style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '14px' }}>
-                Publishes to <code>/fleet/speed_scale</code>. Scales ORCA linear & angular velocities dynamically across all robots.
+                {connected ? <>Publishes to <code>/fleet/speed_scale</code> to scale fleet velocity.</> : 'Changes the movement speed in the local sample simulation.'}
               </p>
               <input
                 id="speed_slider"
@@ -264,9 +303,9 @@
 
             {/* 2. Physics Controls */}
             <div className="card">
-              <h3 style={{ fontSize: '16px', color: '#e2e8f0', marginBottom: '8px' }}>⏱️ Gazebo Physics Engine</h3>
+              <h3 style={{ fontSize: '16px', color: '#e2e8f0', marginBottom: '8px' }}>{connected ? 'Gazebo Physics' : 'Sample Simulation'}</h3>
               <p style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '20px' }}>
-                Calls <code>/gazebo/pause_physics</code> and <code>/gazebo/unpause_physics</code> services.
+                {connected ? <>Calls <code>/gazebo/pause_physics</code> and <code>/gazebo/unpause_physics</code>.</> : 'Pauses and resumes the local sample fleet simulation.'}
               </p>
               <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
                 <button
@@ -281,7 +320,7 @@
               <div style={{ marginTop: '16px', padding: '10px 14px', borderRadius: '8px', background: isPaused ? '#ef444422' : '#10b98122', border: `1px solid ${isPaused ? '#ef4444' : '#10b981'}44`, display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: isPaused ? '#ef4444' : '#10b981' }} />
                 <span style={{ fontSize: '13px', fontWeight: 600, color: isPaused ? '#fca5a5' : '#86efac' }}>
-                  {isPaused ? 'Simulation PAUSED (Physics Clock Halted)' : 'Simulation RUNNING (Physics Clock Active)'}
+                  {isPaused ? 'Simulation PAUSED' : 'Simulation RUNNING'}
                 </span>
               </div>
             </div>
@@ -290,7 +329,7 @@
             <div className="card">
               <h3 style={{ fontSize: '16px', color: '#e2e8f0', marginBottom: '8px' }}>➕ Dynamic Robot Spawning</h3>
               <p style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '16px' }}>
-                Spawns URDF entity via <code>/spawn_entity</code> and initializes full decentralized onboard node stack.
+                {connected ? <>Spawns an entity with <code>/spawn_entity</code> and initializes its fleet node stack.</> : 'Adds a sample robot to the moving preview fleet.'}
               </p>
               <div style={{ display: 'flex', gap: '10px' }}>
                 <input
@@ -314,7 +353,7 @@
             <div className="card">
               <h3 style={{ fontSize: '16px', color: '#e2e8f0', marginBottom: '8px' }}>🗑️ Robot Deletion</h3>
               <p style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '16px' }}>
-                Unregisters from fleet and deletes entity from Gazebo via <code>/delete_entity</code>.
+                {connected ? <>Unregisters the robot and deletes its Gazebo entity with <code>/delete_entity</code>.</> : 'Removes the selected sample robot from the preview.'}
               </p>
               <div style={{ display: 'flex', gap: '10px' }}>
                 <select
@@ -341,7 +380,7 @@
           <div className="card">
             <h3 style={{ fontSize: '15px', color: '#e2e8f0', marginBottom: '12px', display: 'flex', justifyContent: 'space-between' }}>
               <span>Live Control Action Stream</span>
-              <span style={{ fontSize: '12px', color: '#94a3b8' }}>ws://localhost:9090</span>
+              <span style={{ fontSize: '12px', color: '#94a3b8' }}>{connected ? 'ws://localhost:9090' : 'local preview commands'}</span>
             </h3>
             <div style={{ background: '#0f172a', borderRadius: '8px', padding: '14px', height: '160px', overflowY: 'auto', fontFamily: 'JetBrains Mono, monospace', fontSize: '12px', color: '#94a3b8', display: 'flex', flexDirection: 'column', gap: '6px' }}>
               {statusLog.map((log, i) => (

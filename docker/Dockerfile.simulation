@@ -39,6 +39,24 @@ COPY src/ ${WORKSPACE}/src/
 COPY scripts/ ${WORKSPACE}/scripts/
 COPY config/ ${WORKSPACE}/config/
 
+# Normalize line endings across all text files and make scripts executable
+RUN find ${WORKSPACE}/src ${WORKSPACE}/scripts ${WORKSPACE}/config \
+      -type f \( -name "*.py" -o -name "*.sh" -o -name "*.bash" \
+                 -o -name "*.yaml" -o -name "*.yml" -o -name "*.xml" \
+                 -o -name "*.xacro" -o -name "*.urdf" -o -name "*.launch.py" \) \
+      -exec sed -i 's/\r$//' {} + \
+    && chmod +x ${WORKSPACE}/scripts/verify_sim.sh
+
+# Build-time assertion: fail loudly if any CRLF remains in normalized text files
+# NOTE: requires bash for $'\r' expansion — keep SHELL as bash or replace with printf-based detection.
+RUN if find ${WORKSPACE}/src ${WORKSPACE}/scripts ${WORKSPACE}/config \
+      -type f \( -name "*.py" -o -name "*.sh" -o -name "*.bash" \
+                 -o -name "*.yaml" -o -name "*.yml" -o -name "*.xml" \
+                 -o -name "*.xacro" -o -name "*.urdf" -o -name "*.launch.py" \) \
+      -exec grep -Il $'\r' {} + | grep -q .; then \
+      echo "ERROR: CRLF detected after normalization"; exit 1; \
+    fi
+
 # Install dependencies and build colcon workspace
 RUN source /opt/ros/${ROS_DISTRO}/setup.bash \
     && apt-get update \
